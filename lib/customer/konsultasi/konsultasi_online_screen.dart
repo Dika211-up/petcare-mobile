@@ -151,7 +151,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
 
   Map<String, String> _parseNotes(String? notes) {
     final result = {
-      'doctorName': 'drh. Budi Santoso',
+      'doctorName': 'drh. Sudrajat',
       'doctorEmoji': '👨‍⚕️',
       'specialist': 'Spesialis Anjing',
       'complaint': '',
@@ -1205,7 +1205,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
             final notes = booking['notes'] as String?;
             final parsed = _parseNotes(notes);
 
-            final doctorName = parsed['doctorName'] ?? 'drh. Budi Santoso';
+            final doctorName = parsed['doctorName'] ?? 'drh. Sudrajat';
             final doctorEmoji = parsed['doctorEmoji'] ?? '👨‍⚕️';
             final specialist = parsed['specialist'] ?? 'Spesialis Anjing';
 
