@@ -1,136 +1,10 @@
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
 import 'package:petcare_mobile_app/shared/app_colors.dart';
-import 'package:petcare_mobile_app/shared/app_text_field.dart';
 import 'package:petcare_mobile_app/shared/custom_button.dart';
 import 'package:petcare_mobile_app/shared/animated_fade_in.dart';
-import 'package:petcare_mobile_app/shared/konfigurasi_api.dart';
 
-class ForgotPasswordScreen extends StatefulWidget {
+class ForgotPasswordScreen extends StatelessWidget {
   const ForgotPasswordScreen({super.key});
-
-  @override
-  State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
-}
-
-class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
-  final _formKey = GlobalKey<FormState>();
-  bool _isLoading = false;
-  String _email = '';
-  String _newPassword = '';
-
-  void _resetPassword() async {
-    if (!_formKey.currentState!.validate()) return;
-    _formKey.currentState!.save();
-
-    setState(() => _isLoading = true);
-
-    try {
-      final response = await http
-          .post(
-            Uri.parse('${KonfigurasiApi.baseUrl}/reset-password-simple'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'email': _email.trim(),
-              'password': _newPassword,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
-
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        // Show premium success dialog
-        _showSuccessDialog();
-      } else {
-        final errMsg = data['message'] ?? 'Gagal mengatur ulang kata sandi.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(errMsg),
-            backgroundColor: Colors.redAccent,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal terhubung ke server: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
-    }
-  }
-
-  void _showSuccessDialog() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => Dialog(
-        backgroundColor: isDark ? const Color(0xFF24243C) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: AppColors.success.withValues(alpha: 0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: const Center(
-                  child: Text('🎉', style: TextStyle(fontSize: 40)),
-                ),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                'Reset Berhasil!',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Kata sandi baru Anda telah berhasil disimpan di server PetCare. Silakan login kembali.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: CustomButton(
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).pop(); // Back to login screen
-                  },
-                  child: const Text('Kembali ke Login'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -222,7 +96,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Masukkan email terdaftar Anda dan buat kata sandi baru secara langsung.',
+                        'Pemulihan kata sandi mandiri belum tersedia. Hubungi admin klinik untuk bantuan terkait akun Anda. Kata sandi Anda tidak diubah.',
                         style: TextStyle(color: textSec, fontSize: 14),
                       ),
                     ],
@@ -230,46 +104,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 ),
                 const SizedBox(height: 32),
 
-                // ─── Form ───
                 AnimatedFadeIn(
                   delay: const Duration(milliseconds: 300),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      children: [
-                        AppTextField(
-                          label: 'Alamat Email',
-                          hint: 'user@petcare.com',
-                          prefixIcon: Icons.email_outlined,
-                          keyboardType: TextInputType.emailAddress,
-                          validator: (v) => (v == null || !v.contains('@'))
-                              ? 'Masukkan email valid'
-                              : null,
-                          onSaved: (v) => _email = v ?? '',
-                        ),
-                        const SizedBox(height: 16),
-                        AppTextField(
-                          label: 'Kata Sandi Baru',
-                          hint: '••••••••',
-                          prefixIcon: Icons.lock_outline_rounded,
-                          isPassword: true,
-                          validator: (v) => (v == null || v.length < 6)
-                              ? 'Kata sandi minimal 6 karakter'
-                              : null,
-                          onSaved: (v) => _newPassword = v ?? '',
-                        ),
-                        const SizedBox(height: 32),
-
-                        // ─── Reset Button ───
-                        SizedBox(
-                          width: double.infinity,
-                          child: CustomButton(
-                            onPressed: _resetPassword,
-                            isLoading: _isLoading,
-                            child: const Text('Reset Kata Sandi'),
-                          ),
-                        ),
-                      ],
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: CustomButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Kembali ke Login'),
                     ),
                   ),
                 ),

@@ -1,3 +1,4 @@
+import 'package:petcare_mobile_app/shared/load_error.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -32,10 +33,13 @@ class _CustomerHomeState extends State<CustomerHome> {
   bool _isLoadingPets = true;
   List<dynamic> _bookings = [];
   bool _isLoadingBookings = true;
+  bool? _tabVisible;
+  bool _fetchingPets = false, _fetchingBookings = false;
+  String? _petsError, _bookingsError;
 
   // Banner Slider States
   late PageController _pageController;
-  int _currentBannerIndex = 0;
+  final _currentBannerIndex = ValueNotifier<int>(0);
   Timer? _bannerTimer;
   Timer? _notificationTimer;
 
@@ -47,6 +51,10 @@ class _CustomerHomeState extends State<CustomerHome> {
     _fetchRecentBookings();
     // Polling background notifications eagerly every 3 seconds (real-time responsiveness)
     _notificationTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (!TickerMode.valuesOf(context).enabled ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
       _checkAndTriggerPushNotifications();
     });
 
@@ -55,8 +63,12 @@ class _CustomerHomeState extends State<CustomerHome> {
   }
 
   Future<void> _fetchUserPets() async {
-    if (!mounted) return;
-    setState(() => _isLoadingPets = true);
+    if (!mounted || _fetchingPets) return;
+    _fetchingPets = true;
+    setState(() {
+      _isLoadingPets = true;
+      _petsError = null;
+    });
     try {
       final token = await KonfigurasiApi.getToken();
       if (token == null) {
@@ -71,15 +83,26 @@ class _CustomerHomeState extends State<CustomerHome> {
           )
           .timeout(const Duration(seconds: 6));
 
+      if (response.statusCode != 200) throw StateError('Request failed');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
           if (mounted) setState(() => _pets = data['data'] as List<dynamic>);
         }
       }
     } catch (e) {
+      if (mounted) {
+        setState(
+          () =>
+              _petsError = 'Data hewan gagal diperbarui. Periksa koneksi Anda.',
+        );
+      }
       debugPrint('Error fetching pets in home: $e');
     } finally {
+      _fetchingPets = false;
       if (mounted) setState(() => _isLoadingPets = false);
     }
   }
@@ -136,8 +159,12 @@ class _CustomerHomeState extends State<CustomerHome> {
   }
 
   Future<void> _fetchRecentBookings() async {
-    if (!mounted) return;
-    setState(() => _isLoadingBookings = true);
+    if (!mounted || _fetchingBookings) return;
+    _fetchingBookings = true;
+    setState(() {
+      _isLoadingBookings = true;
+      _bookingsError = null;
+    });
     try {
       final token = await KonfigurasiApi.getToken();
       if (token == null) {
@@ -152,27 +179,45 @@ class _CustomerHomeState extends State<CustomerHome> {
           )
           .timeout(const Duration(seconds: 6));
 
+      if (response.statusCode != 200) throw StateError('Request failed');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
-          if (mounted) setState(() => _bookings = data['data'] as List<dynamic>);
+          if (mounted) {
+            setState(() => _bookings = data['data'] as List<dynamic>);
+          }
         }
       }
     } catch (e) {
+      if (mounted) {
+        setState(
+          () => _bookingsError =
+              'Riwayat booking gagal diperbarui. Periksa koneksi Anda.',
+        );
+      }
       debugPrint('Error fetching bookings in home: $e');
     } finally {
+      _fetchingBookings = false;
       if (mounted) setState(() => _isLoadingBookings = false);
     }
   }
 
   void _startBannerTimer() {
     _bannerTimer = Timer.periodic(const Duration(seconds: 4), (timer) {
+      if (!TickerMode.valuesOf(context).enabled ||
+          MediaQuery.disableAnimationsOf(context) ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
       if (_pageController.hasClients) {
-        int next = _currentBannerIndex + 1;
+        int next = _currentBannerIndex.value + 1;
         if (next >= 3) next = 0;
         _pageController.animateToPage(
           next,
-          duration: const Duration(milliseconds: 800),
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeInOutCubic,
         );
       }
@@ -182,20 +227,33 @@ class _CustomerHomeState extends State<CustomerHome> {
   @override
   void dispose() {
     _pageController.dispose();
+    _currentBannerIndex.dispose();
     _bannerTimer?.cancel();
     _notificationTimer?.cancel();
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_tabVisible == false && visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshHomeData();
+      });
+    }
+    _tabVisible = visible;
+  }
+
   void _loadProfileData() async {
     final prefs = await SharedPreferences.getInstance();
     final name = prefs.getString('user_name') ?? 'Andi Pratama';
+    if (!mounted) return;
     setState(() {
       _userName = name.split(' ')[0]; // Get the first name
       _userAvatar = prefs.getString('user_avatar') ?? '👤';
     });
   }
-
 
   Future<void> _refreshHomeData() async {
     _loadProfileData();
@@ -220,6 +278,16 @@ class _CustomerHomeState extends State<CustomerHome> {
               children: [
                 // ─── Top Header ───
                 _buildHeader(context),
+                if (_petsError != null && _pets.isNotEmpty)
+                  LoadError(
+                    message: _petsError!,
+                    onRetry: _fetchingPets ? null : _fetchUserPets,
+                  ),
+                if (_bookingsError != null && _bookings.isNotEmpty)
+                  LoadError(
+                    message: _bookingsError!,
+                    onRetry: _fetchingBookings ? null : _fetchRecentBookings,
+                  ),
                 const SizedBox(height: 20),
 
                 // ─── Search Bar ───
@@ -353,7 +421,12 @@ class _CustomerHomeState extends State<CustomerHome> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      _isLoadingPets
+                      _petsError != null && _pets.isEmpty
+                          ? LoadError(
+                              message: _petsError!,
+                              onRetry: _fetchUserPets,
+                            )
+                          : _isLoadingPets && _pets.isEmpty
                           ? const Center(
                               child: Padding(
                                 padding: EdgeInsets.symmetric(vertical: 20),
@@ -457,7 +530,12 @@ class _CustomerHomeState extends State<CustomerHome> {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        _isLoadingBookings
+                        _bookingsError != null && _bookings.isEmpty
+                            ? LoadError(
+                                message: _bookingsError!,
+                                onRetry: _fetchRecentBookings,
+                              )
+                            : _isLoadingBookings && _bookings.isEmpty
                             ? const Center(
                                 child: Padding(
                                   padding: EdgeInsets.symmetric(vertical: 20),
@@ -1039,9 +1117,7 @@ class _CustomerHomeState extends State<CustomerHome> {
           PageView.builder(
             controller: _pageController,
             onPageChanged: (idx) {
-              setState(() {
-                _currentBannerIndex = idx;
-              });
+              _currentBannerIndex.value = idx;
             },
             itemCount: promos.length,
             itemBuilder: (ctx, i) {
@@ -1123,20 +1199,23 @@ class _CustomerHomeState extends State<CustomerHome> {
           Positioned(
             bottom: 12,
             left: 18,
-            child: Row(
-              children: List.generate(promos.length, (idx) {
-                final isSelected = _currentBannerIndex == idx;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  margin: const EdgeInsets.only(right: 6),
-                  width: isSelected ? 18 : 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: isSelected ? Colors.white : Colors.white54,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                );
-              }),
+            child: ValueListenableBuilder<int>(
+              valueListenable: _currentBannerIndex,
+              builder: (context, currentIndex, _) => Row(
+                children: List.generate(promos.length, (idx) {
+                  final isSelected = currentIndex == idx;
+                  return AnimatedContainer(
+                    duration: const Duration(milliseconds: 300),
+                    margin: const EdgeInsets.only(right: 6),
+                    width: isSelected ? 18 : 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: isSelected ? Colors.white : Colors.white54,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  );
+                }),
+              ),
             ),
           ),
         ],
@@ -1171,7 +1250,11 @@ class _CustomerHomeState extends State<CustomerHome> {
                   shape: BoxShape.circle,
                   boxShadow: null,
                 ),
-                child: AvatarWidget(avatar: _userAvatar, size: 48, fontSize: 24),
+                child: AvatarWidget(
+                  avatar: _userAvatar,
+                  size: 48,
+                  fontSize: 24,
+                ),
               ),
             ),
             const SizedBox(width: 12),

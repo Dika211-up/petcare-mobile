@@ -30,6 +30,7 @@ class HewanPeliharaan {
 class ProviderHewan extends ChangeNotifier {
   List<HewanPeliharaan> _daftarHewan = [];
   bool _isLoading = false;
+  String? deleteError;
 
   List<HewanPeliharaan> get daftarHewan => _daftarHewan;
   bool get isLoading => _isLoading;
@@ -135,6 +136,7 @@ class ProviderHewan extends ChangeNotifier {
   }
 
   Future<bool> hapusHewan(String id) async {
+    deleteError = null;
     _isLoading = true;
     notifyListeners();
 
@@ -153,6 +155,9 @@ class ProviderHewan extends ChangeNotifier {
       if (response.statusCode == 200 && resData['success'] == true) {
         await ambilDaftarHewan(); // Refresh daftar hewan secara otomatis
         return true;
+      }
+      if (response.statusCode == 409 && resData['message'] is String) {
+        deleteError = resData['message'] as String;
       }
       return false;
     } catch (e) {

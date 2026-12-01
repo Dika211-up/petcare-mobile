@@ -566,7 +566,10 @@ class _ManagePetsScreenState extends State<ManagePetsScreen> {
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: const Text('Gagal menghapus peliharaan.'),
+                    content: Text(
+                      context.read<ProviderHewan>().deleteError ??
+                          'Gagal menghapus peliharaan.',
+                    ),
                     backgroundColor: AppColors.coralRed,
                     behavior: SnackBarBehavior.floating,
                     shape: RoundedRectangleBorder(

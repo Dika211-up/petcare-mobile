@@ -1,3 +1,4 @@
+import 'package:petcare_mobile_app/shared/app_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:petcare_mobile_app/shared/app_colors.dart';
 
@@ -21,6 +22,7 @@ class PaymentMethodSheet extends StatefulWidget {
   }) {
     return showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: AppMotion.style(context),
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) =>

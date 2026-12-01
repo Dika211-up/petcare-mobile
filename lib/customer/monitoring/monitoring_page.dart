@@ -54,7 +54,7 @@ class _MonitoringPageState extends State<MonitoringPage>
 
     _switchController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 500),
+      duration: const Duration(milliseconds: 200),
     );
     _switchFadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _switchController, curve: Curves.easeOut),
@@ -66,8 +66,27 @@ class _MonitoringPageState extends State<MonitoringPage>
 
     // Eager Polling: Check for updates every 3 seconds dynamically (real-time responsiveness)
     _monitoringTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (!TickerMode.valuesOf(context).enabled ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
       _fetchMonitoringData();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    _switchController.duration = reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
+    if (reduced) {
+      _pulseController.stop();
+      _pulseController.value = 1;
+    } else if (!_pulseController.isAnimating) {
+      _pulseController.repeat(reverse: true);
+    }
   }
 
   @override
@@ -152,11 +171,6 @@ class _MonitoringPageState extends State<MonitoringPage>
     setState(() {
       _selectedPetIndex = index;
     });
-
-    // Small delay for realism (simulating camera connection)
-    await Future.delayed(const Duration(milliseconds: 600));
-
-    if (!mounted) return;
 
     // Fade in
     await _switchController.forward();

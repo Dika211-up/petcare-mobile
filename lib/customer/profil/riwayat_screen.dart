@@ -1,3 +1,5 @@
+import 'package:petcare_mobile_app/shared/load_error.dart';
+import 'package:petcare_mobile_app/shared/app_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:petcare_mobile_app/shared/app_colors.dart';
 import 'package:petcare_mobile_app/shared/animated_fade_in.dart';
@@ -20,6 +22,21 @@ class _RiwayatScreenState extends State<RiwayatScreen>
   late TabController _tabController;
   final List<_BookingItem> _bookings = [];
   bool _isLoading = true;
+  bool? _tabVisible;
+  bool _fetching = false;
+  String? _loadError;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_tabVisible == false && visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadBookings(isRefresh: true);
+      });
+    }
+    _tabVisible = visible;
+  }
 
   // Pagination & Scroll states
   late ScrollController _activeScrollController;
@@ -57,7 +74,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
   }
 
   void _loadMoreBookings() {
-    if (_isLoadingMore || !_hasMore) return;
+    if (_fetching || _isLoadingMore || !_hasMore) return;
     setState(() {
       _isLoadingMore = true;
     });
@@ -65,6 +82,9 @@ class _RiwayatScreenState extends State<RiwayatScreen>
   }
 
   Future<void> _loadBookings({bool isRefresh = false}) async {
+    if (!mounted || _fetching) return;
+    _fetching = true;
+    setState(() => _loadError = null);
     if (isRefresh) {
       setState(() {
         _currentPage = 1;
@@ -77,6 +97,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('auth_token');
       if (token == null) {
+        if (!mounted) return;
         setState(() {
           _isLoading = false;
           _isLoadingMore = false;
@@ -93,8 +114,12 @@ class _RiwayatScreenState extends State<RiwayatScreen>
           )
           .timeout(const Duration(seconds: 5));
 
+      if (response.statusCode != 200) throw StateError('Request failed');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
           final List rawList = data['data'];
           final List<_BookingItem> loadedBookings = [];
@@ -115,10 +140,17 @@ class _RiwayatScreenState extends State<RiwayatScreen>
 
             double totalPrice =
                 double.tryParse(item['total_price']?.toString() ?? '0') ?? 0;
-            double servicePrice =
-                double.tryParse(service['price']?.toString() ?? '0') ?? 0;
-            double driverFee = totalPrice - servicePrice;
-            if (driverFee < 0) driverFee = 0;
+            final breakdown = item['price_breakdown'] as Map<String, dynamic>?;
+            final servicePrice =
+                double.tryParse(
+                  breakdown?['service_total']?.toString() ?? '',
+                ) ??
+                totalPrice;
+            final driverFee =
+                double.tryParse(breakdown?['delivery_fee']?.toString() ?? '') ??
+                0;
+            final foodFee =
+                double.tryParse(breakdown?['food_fee']?.toString() ?? '') ?? 0;
 
             // Parse konsultasi_result if available (for completed health bookings)
             final konsultasiResult =
@@ -134,6 +166,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
                 time: item['booking_time'] ?? '09:00',
                 price: 'Rp ${_formatRupiah(servicePrice)}',
                 driverFee: 'Rp ${_formatRupiah(driverFee)}',
+                foodFee: 'Rp ${_formatRupiah(foodFee)}',
                 total: 'Rp ${_formatRupiah(totalPrice)}',
                 paymentMethod: item['payment_method'] ?? 'GoPay',
                 status: item['status'] ?? 'Menunggu',
@@ -184,11 +217,18 @@ class _RiwayatScreenState extends State<RiwayatScreen>
     } catch (e) {
       debugPrint('Error loading bookings: $e');
       if (mounted) {
+        setState(
+          () => _loadError = 'Riwayat gagal diperbarui. Periksa koneksi Anda.',
+        );
+      }
+      if (mounted) {
         setState(() {
           _isLoading = false;
           _isLoadingMore = false;
         });
       }
+    } finally {
+      _fetching = false;
     }
   }
 
@@ -242,12 +282,13 @@ class _RiwayatScreenState extends State<RiwayatScreen>
 
   void _showInvoice(BuildContext context, _BookingItem item) {
     final bool hasKonsultasiResult =
-        item.category == 'konsultasi' &&
+        (item.category == 'konsultasi' || item.category == 'kesehatan') &&
         item.status == 'Selesai' &&
         (item.diagnosa != null || item.resep != null || item.instruksi != null);
 
     showModalBottomSheet(
       context: context,
+      sheetAnimationStyle: AppMotion.style(context),
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -323,6 +364,10 @@ class _RiwayatScreenState extends State<RiwayatScreen>
                         _buildInvoiceRow('Biaya Layanan', item.price),
                         const SizedBox(height: 8),
                         _buildInvoiceRow('Biaya Antar Jemput', item.driverFee),
+                        if (item.foodFee != 'Rp 0') ...[
+                          const SizedBox(height: 8),
+                          _buildInvoiceRow('Biaya Makanan', item.foodFee),
+                        ],
                         const Divider(height: 20, color: AppColors.divider),
                         _buildInvoiceRow(
                           'Total Pembayaran',
@@ -524,6 +569,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
   void _showCancelConfirmation(_BookingItem item) {
     showDialog(
       context: context,
+      animationStyle: AppMotion.style(context),
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Row(
@@ -547,15 +593,16 @@ class _RiwayatScreenState extends State<RiwayatScreen>
             ),
           ),
           TextButton(
-            onPressed: () {
-              setState(() {
-                item.status = 'Dibatalkan';
-              });
-              _cancelBookingOnServer(item.id);
+            onPressed: () async {
               Navigator.pop(ctx);
+              final error = await _cancelBookingOnServer(item.id);
+              if (!mounted) return;
+              if (error == null) {
+                setState(() => item.status = 'Dibatalkan');
+              }
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: const Text('Pemesanan dibatalkan dengan sukses.'),
+                  content: Text(error ?? 'Pemesanan dibatalkan dengan sukses.'),
                   backgroundColor: AppColors.coralRed,
                   behavior: SnackBarBehavior.floating,
                   shape: RoundedRectangleBorder(
@@ -577,11 +624,13 @@ class _RiwayatScreenState extends State<RiwayatScreen>
     );
   }
 
-  Future<void> _cancelBookingOnServer(String bookingId) async {
+  Future<String?> _cancelBookingOnServer(String bookingId) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('auth_token');
-      if (token == null) return;
+      if (token == null) {
+        return 'Silakan login kembali untuk membatalkan pemesanan.';
+      }
 
       final rawId = bookingId.replaceAll('BK-', '');
       final response = await http
@@ -592,14 +641,15 @@ class _RiwayatScreenState extends State<RiwayatScreen>
           .timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
-        debugPrint('Booking $bookingId cancelled on server successfully.');
+        return null;
       } else {
-        debugPrint(
-          'Failed to cancel booking on server. Status code: ${response.statusCode}',
-        );
+        final body = jsonDecode(response.body);
+        return body['message'] as String? ??
+            'Pemesanan belum berhasil dibatalkan.';
       }
     } catch (e) {
       debugPrint('Error cancelling booking: $e');
+      return 'Pembatalan belum terkonfirmasi. Periksa koneksi dan muat ulang riwayat.';
     }
   }
 
@@ -617,6 +667,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
 
     showDialog(
       context: context,
+      animationStyle: AppMotion.style(context),
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDlgState) {
@@ -770,6 +821,7 @@ class _RiwayatScreenState extends State<RiwayatScreen>
     int chosenStars = 5;
     showModalBottomSheet(
       context: context,
+      sheetAnimationStyle: AppMotion.style(context),
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -920,9 +972,24 @@ class _RiwayatScreenState extends State<RiwayatScreen>
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [_buildActiveTab(), _buildCompletedTab()],
+      body: Column(
+        children: [
+          if (_loadError != null)
+            LoadError(
+              message: _loadError!,
+              onRetry: _fetching ? null : () => _loadBookings(isRefresh: true),
+            ),
+          if (_isLoading && _bookings.isNotEmpty)
+            const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: _loadError != null && _bookings.isEmpty
+                ? const SizedBox()
+                : TabBarView(
+                    controller: _tabController,
+                    children: [_buildActiveTab(), _buildCompletedTab()],
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -1107,19 +1174,23 @@ class _RiwayatScreenState extends State<RiwayatScreen>
     Color statusCol = AppColors.info;
     if (displayStatus == 'Selesai' ||
         displayStatus == 'Sudah Sampai' ||
-        displayStatus == 'Dikonfirmasi')
+        displayStatus == 'Dikonfirmasi') {
       statusCol = AppColors.success;
+    }
     if (displayStatus == 'Dibatalkan') statusCol = AppColors.error;
     if (displayStatus == 'Menunggu' ||
         displayStatus == 'Menunggu Hewan' ||
-        displayStatus == 'Menunggu Hewan Sampai')
+        displayStatus == 'Menunggu Hewan Sampai') {
       statusCol = AppColors.warning;
-    if (displayStatus == 'Dijadwalkan' || displayStatus == 'Terjadwal')
+    }
+    if (displayStatus == 'Dijadwalkan' || displayStatus == 'Terjadwal') {
       statusCol = AppColors.info;
+    }
     if (displayStatus == 'Diproses' ||
         displayStatus == 'Berlangsung' ||
-        displayStatus == 'Hewan Sampai')
+        displayStatus == 'Hewan Sampai') {
       statusCol = AppColors.primaryPurple;
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -1343,6 +1414,7 @@ class _BookingItem {
   String time;
   final String price;
   final String driverFee;
+  final String foodFee;
   final String total;
   final String paymentMethod;
   String status;
@@ -1363,6 +1435,7 @@ class _BookingItem {
     required this.time,
     required this.price,
     required this.driverFee,
+    required this.foodFee,
     required this.total,
     required this.paymentMethod,
     required this.status,

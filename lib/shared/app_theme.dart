@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'app_colors.dart';
+import 'app_motion.dart';
 
 class AppTheme {
   static ThemeData lightTheme = ThemeData(
@@ -145,9 +146,9 @@ class AppTheme {
     // ─── Page Transitions ───
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
-        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.android: AppPageTransitionsBuilder(),
         TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: AppPageTransitionsBuilder(),
       },
     ),
 
@@ -300,9 +301,9 @@ class AppTheme {
     // ─── Page Transitions ───
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
-        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.android: AppPageTransitionsBuilder(),
         TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: AppPageTransitionsBuilder(),
       },
     ),
 

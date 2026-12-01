@@ -185,8 +185,9 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
                           ),
                         ),
                         validator: (v) {
-                          if (v == null || v.length < 6)
+                          if (v == null || v.length < 6) {
                             return 'Minimal 6 karakter';
+                          }
                           newPass = v;
                           return null;
                         },
@@ -237,9 +238,9 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: const Text(
-                            '🎉 Kata sandi berhasil diperbarui!',
+                            'Perubahan kata sandi belum tersedia. Kata sandi Anda tidak diubah.',
                           ),
-                          backgroundColor: AppColors.success,
+                          backgroundColor: AppColors.info,
                           behavior: SnackBarBehavior.floating,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),

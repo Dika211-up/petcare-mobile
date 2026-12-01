@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:petcare_mobile_app/shared/app_motion.dart';
 import 'package:http/http.dart' as http;
 import 'package:petcare_mobile_app/shared/app_colors.dart';
 import 'package:petcare_mobile_app/shared/konfigurasi_api.dart';
 import 'package:petcare_mobile_app/shared/services/notification_service.dart';
+import 'video_call_panel.dart';
 
 class ChatScreen extends StatefulWidget {
   final int konsultasiId;
@@ -26,7 +28,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController _msgController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_ChatMessage> _messages = [];
@@ -34,26 +36,86 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _isConnecting = true;
   bool _showBanner = true;
   bool _isSelesai = false;
-  bool _isLocked = false;
+  bool _isLocked = true;
+  bool _isCancelled = false;
+  bool _hasVideoSession = false;
   Timer? _pollTimer;
+  bool _isPolling = false;
+  bool _isSending = false;
+  bool _isForeground = true;
+  int _revision = 0;
+  String? _networkError;
+  http.Client? _pollClient;
+  http.Client? _sendClient;
   Map<String, dynamic>? _prescriptionData;
 
   static String get _baseUrl => KonfigurasiApi.baseUrl;
 
   Future<void> _fetchChatLogs() async {
+    if (!mounted ||
+        !_isForeground ||
+        _isPolling ||
+        _isSending ||
+        _isCancelled ||
+        _isSelesai ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _isPolling = true;
+    final revision = _revision;
+    final client = http.Client();
+    _pollClient = client;
+    String? accessError;
     try {
       final token = await KonfigurasiApi.getToken();
-      if (token == null) return;
+      if (token == null) throw StateError('Login diperlukan');
 
-      final response = await http
+      final response = await client
           .get(
             Uri.parse('$_baseUrl/konsultasi/${widget.konsultasiId}'),
             headers: KonfigurasiApi.authHeaders(token),
           )
           .timeout(const Duration(seconds: 5));
 
+      // Ignore older polling responses after a terminal status was received.
+      if (!mounted ||
+          revision != _revision ||
+          !_isForeground ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          _isCancelled ||
+          _isSelesai) {
+        return;
+      }
+      if (response.statusCode == 409 && mounted) {
+        _pollTimer?.cancel();
+        setState(() {
+          _isCancelled = true;
+          _isLocked = true;
+          _isConnecting = false;
+          _showBanner = false;
+          _networkError = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sesi konsultasi telah dibatalkan.')),
+        );
+        return;
+      }
+      if (response.statusCode != 200) {
+        accessError = switch (response.statusCode) {
+          401 => 'Login sudah berakhir. Silakan masuk kembali.',
+          403 =>
+            'Sesi belum dapat diakses. Periksa tanggal booking dan akun yang digunakan.',
+          404 =>
+            'Sesi konsultasi tidak ditemukan untuk akun ini. Buka kembali dari daftar konsultasi.',
+          _ => null,
+        };
+        throw StateError('Server menolak akses sesi (${response.statusCode})');
+      }
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data is! Map || data['success'] != true || data['data'] is! Map) {
+          throw const FormatException('Respons sesi tidak valid');
+        }
         if (data['success'] == true && data['data'] != null) {
           final session = data['data'];
           final statusQueue = session['status_queue'];
@@ -111,6 +173,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
           if (mounted) {
             setState(() {
+              _networkError = null;
+              _hasVideoSession = session['expires_at'] is String;
               _messages.clear();
               _messages.addAll(newMessages);
 
@@ -132,12 +196,13 @@ class _ChatScreenState extends State<ChatScreen> {
                 _isLocked = true;
                 _isConnecting = false;
                 _showBanner = true;
-              } else if (statusQueue == 'Terhubung' || statusQueue == 'Aktif') {
+              } else if (statusQueue == 'Terhubung' &&
+                  session['connected_at'] != null) {
                 _isLocked = false;
                 _isConnecting = false;
                 _showBanner = true;
               } else {
-                _isLocked = false;
+                _isLocked = true;
                 _isConnecting = true;
                 _showBanner = true;
               }
@@ -147,13 +212,30 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
     } catch (e) {
-      debugPrint('Error polling chat logs: $e');
+      if (mounted && revision == _revision && _isForeground) {
+        setState(
+          () => _networkError =
+              accessError ??
+              'Chat belum diperbarui. Periksa koneksi atau akses sesi, lalu coba lagi.',
+        );
+      }
+    } finally {
+      client.close();
+      if (identical(_pollClient, client)) _pollClient = null;
+      _isPolling = false;
     }
   }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startPolling());
+  }
+
+  void _startPolling() {
+    if (!mounted || !_isForeground || _isCancelled || _isSelesai) return;
+    _pollTimer?.cancel();
     _fetchChatLogs();
     _pollTimer = Timer.periodic(const Duration(seconds: 2), (timer) {
       _fetchChatLogs();
@@ -161,7 +243,23 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isForeground = state == AppLifecycleState.resumed;
+    if (_isForeground) {
+      _startPolling();
+    } else {
+      _revision++;
+      _pollTimer?.cancel();
+      _pollClient?.close();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _revision++;
+    _pollClient?.close();
+    _sendClient?.close();
     _pollTimer?.cancel();
     _msgController.dispose();
     _scrollController.dispose();
@@ -174,27 +272,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _sendMessage() async {
     final text = _msgController.text.trim();
-    if (text.isEmpty) return;
-
-    _msgController.clear();
+    if (text.isEmpty || _isLocked || _isConnecting || _isSending) return;
+    setState(() => _isSending = true);
+    _revision++; // Ignore polling responses started before this send.
+    final client = http.Client();
+    _sendClient = client;
 
     try {
       final token = await KonfigurasiApi.getToken();
-      if (token == null) return;
+      if (token == null) throw StateError('Login diperlukan');
 
-      // Optimistically add to UI first
-      setState(() {
-        _messages.add(
-          _ChatMessage(
-            text: text,
-            isMe: true,
-            time: _formatTime(DateTime.now()),
-          ),
-        );
-      });
-      _scrollToBottom();
-
-      final response = await http
+      final response = await client
           .post(
             Uri.parse('$_baseUrl/konsultasi/${widget.konsultasiId}/send'),
             headers: KonfigurasiApi.authHeaders(token),
@@ -202,20 +290,49 @@ class _ChatScreenState extends State<ChatScreen> {
           )
           .timeout(const Duration(seconds: 5));
 
+      if (!mounted) return;
       if (response.statusCode == 200) {
-        _fetchChatLogs();
+        if (_msgController.text.trim() == text) _msgController.clear();
+      } else {
+        final data = jsonDecode(response.body);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              data['message'] ?? 'Pesan belum terkirim. Silakan coba lagi.',
+            ),
+          ),
+        );
       }
     } catch (e) {
-      debugPrint('Error sending message: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Pengiriman belum terkonfirmasi. Periksa riwayat sebelum mencoba lagi; draf tetap disimpan.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      client.close();
+      _sendClient = null;
+      if (mounted) {
+        setState(() => _isSending = false);
+        _fetchChatLogs();
+      }
     }
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+      if (mounted && _scrollController.hasClients) {
+        if (MediaQuery.disableAnimationsOf(context)) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+          return;
+        }
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
+          duration: AppMotion.duration(context),
           curve: Curves.easeOut,
         );
       }
@@ -236,6 +353,19 @@ class _ChatScreenState extends State<ChatScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            if (_networkError != null)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    Expanded(child: Text(_networkError!)),
+                    TextButton(
+                      onPressed: _fetchChatLogs,
+                      child: const Text('Coba lagi'),
+                    ),
+                  ],
+                ),
+              ),
             // ─── Header ───
             Container(
               padding: const EdgeInsets.fromLTRB(12, 8, 20, 12),
@@ -297,6 +427,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       children: [
                         Text(
                           widget.doctorName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
                             fontSize: 15,
@@ -314,11 +446,15 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                             ),
                             const SizedBox(width: 4),
-                            Text(
-                              'Online • ${widget.specialist}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textMuted,
+                            Flexible(
+                              child: Text(
+                                'Online • ${widget.specialist}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                             ),
                           ],
@@ -326,6 +462,17 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
                   ),
+                  if (_hasVideoSession)
+                    VideoCallPanel(
+                      sessionId: widget.konsultasiId,
+                      doctorName: widget.doctorName,
+                    )
+                  else
+                    const IconButton(
+                      tooltip: 'Video tersedia setelah sesi diaktifkan',
+                      onPressed: null,
+                      icon: Icon(Icons.videocam_outlined),
+                    ),
                   Container(
                     width: 40,
                     height: 40,
@@ -439,7 +586,7 @@ class _ChatScreenState extends State<ChatScreen> {
             // ─── Connection/Queue Banner ───
             if (_showBanner)
               AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
+                duration: AppMotion.duration(context),
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -480,7 +627,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     Expanded(
                       child: Text(
                         _isConnecting
-                            ? 'Menghubungkan... Anda dalam antrean ke-1'
+                            ? 'Menunggu dokter membuka sesi konsultasi.'
                             : (_isLocked && !_isSelesai)
                             ? 'Waktu chat 30 menit telah habis. Menunggu resep dari dokter...'
                             : 'Dokter Terhubung! Silakan mulai konsultasi Anda.',
@@ -567,6 +714,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                         child: TextField(
                           controller: _msgController,
+                          readOnly: _isSending,
                           style: TextStyle(color: textPrimColor, fontSize: 15),
                           decoration: InputDecoration(
                             hintText: 'Ketik pesan...',
@@ -589,7 +737,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
                     // Send Button
                     GestureDetector(
-                      onTap: _sendMessage,
+                      onTap: _isSending ? null : _sendMessage,
                       child: Container(
                         width: 44,
                         height: 44,
@@ -626,7 +774,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 color: isDark ? const Color(0xFF24243C) : Colors.white,
                 child: Center(
                   child: Text(
-                    _isSelesai
+                    _isCancelled
+                        ? 'Sesi konsultasi telah dibatalkan.'
+                        : _isConnecting
+                        ? 'Menunggu dokter membuka sesi konsultasi.'
+                        : _isSelesai
                         ? 'Sesi obrolan ditutup. Resep digital diterbitkan.'
                         : 'Waktu chat 30 menit telah habis. Menunggu resep dari dokter...',
                     style: const TextStyle(

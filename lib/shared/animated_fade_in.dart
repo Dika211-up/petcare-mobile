@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 /// A widget that fades in and slides up its child with a configurable delay.
@@ -12,8 +13,8 @@ class AnimatedFadeIn extends StatefulWidget {
     super.key,
     required this.child,
     this.delay = Duration.zero,
-    this.duration = const Duration(milliseconds: 500),
-    this.slideOffset = 30,
+    this.duration = const Duration(milliseconds: 220),
+    this.slideOffset = 8,
   });
 
   @override
@@ -25,6 +26,8 @@ class _AnimatedFadeInState extends State<AnimatedFadeIn>
   late AnimationController _controller;
   late Animation<double> _opacity;
   late Animation<Offset> _slideAnimation;
+  Timer? _delay;
+  bool _started = false;
 
   @override
   void initState() {
@@ -35,14 +38,35 @@ class _AnimatedFadeInState extends State<AnimatedFadeIn>
       begin: Offset(0, widget.slideOffset / 100),
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+  }
 
-    Future.delayed(widget.delay, () {
-      if (mounted) _controller.forward();
-    });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A route already animates the entire page; do not fade its content twice.
+    final route = ModalRoute.of(context);
+    final routeAnimation = route?.animation;
+    final routeIsTransitioning =
+        route?.offstage == true ||
+        (routeAnimation != null &&
+            routeAnimation.status != AnimationStatus.completed);
+    if (MediaQuery.disableAnimationsOf(context) || routeIsTransitioning) {
+      _delay?.cancel();
+      _controller.value = 1;
+      _started = true;
+    } else if (!_started) {
+      _started = true;
+      // Long lists should not make the customer wait for staggered entrances.
+      _delay = Timer(
+        Duration(milliseconds: widget.delay.inMilliseconds.clamp(0, 120)),
+        () => _controller.forward(),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _delay?.cancel();
     _controller.dispose();
     super.dispose();
   }

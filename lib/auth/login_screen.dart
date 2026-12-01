@@ -27,6 +27,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _rememberMe = false;
 
   void _submit() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
     _formKey.currentState!.save();
 

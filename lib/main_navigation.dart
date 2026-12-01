@@ -16,11 +16,13 @@ class MainNavigation extends StatefulWidget {
 
 class _MainNavigationState extends State<MainNavigation> {
   int _selectedIndex = 0;
+  final List<Widget?> _pages = List.filled(5, null);
 
   @override
   void initState() {
     super.initState();
-    _selectedIndex = widget.initialIndex;
+    _selectedIndex = widget.initialIndex.clamp(0, 4);
+    _pages[_selectedIndex] = _buildPage(_selectedIndex);
   }
 
   static const List<_NavItem> _navItems = [
@@ -32,7 +34,9 @@ class _MainNavigationState extends State<MainNavigation> {
   ];
 
   void _onItemTapped(int index) {
+    if (_selectedIndex == index) return;
     setState(() {
+      _pages[index] ??= _buildPage(index);
       _selectedIndex = index;
     });
   }
@@ -42,9 +46,7 @@ class _MainNavigationState extends State<MainNavigation> {
       case 0:
         return CustomerHome(
           onNavigate: (tabIndex, {int categoryIndex = 0}) {
-            setState(() {
-              _selectedIndex = tabIndex;
-            });
+            _onItemTapped(tabIndex);
           },
         );
       case 1:
@@ -58,9 +60,7 @@ class _MainNavigationState extends State<MainNavigation> {
       default:
         return CustomerHome(
           onNavigate: (tabIndex, {int categoryIndex = 0}) {
-            setState(() {
-              _selectedIndex = tabIndex;
-            });
+            _onItemTapped(tabIndex);
           },
         );
     }
@@ -69,8 +69,19 @@ class _MainNavigationState extends State<MainNavigation> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: _buildPage(_selectedIndex),
-      bottomNavigationBar: _buildBottomBar(),
+      body: IndexedStack(
+        index: _selectedIndex,
+        children: List.generate(
+          _pages.length,
+          (index) => TickerMode(
+            enabled: index == _selectedIndex,
+            child: RepaintBoundary(
+              child: _pages[index] ?? const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+      bottomNavigationBar: SafeArea(top: false, child: _buildBottomBar()),
       extendBody: true,
     );
   }
@@ -102,7 +113,7 @@ class _MainNavigationState extends State<MainNavigation> {
           children: List.generate(_navItems.length, (i) {
             final item = _navItems[i];
             final isActive = _selectedIndex == i;
-            return _buildNavItem(item, isActive, i);
+            return Expanded(child: _buildNavItem(item, isActive, i));
           }),
         ),
       ),
@@ -110,46 +121,57 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   Widget _buildNavItem(_NavItem item, bool isActive, int index) {
-    return GestureDetector(
-      onTap: () => _onItemTapped(index),
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeInOut,
-        padding: EdgeInsets.symmetric(
-          horizontal: isActive ? 16 : 12,
-          vertical: 10,
-        ),
-        decoration: BoxDecoration(
-          color: isActive
-              ? AppColors.primaryPurple.withValues(alpha: 0.1)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              child: Icon(
-                isActive ? item.activeIcon : item.inactiveIcon,
-                key: ValueKey(isActive),
-                color: isActive ? AppColors.primaryPurple : AppColors.textMuted,
-                size: isActive ? 26 : 24,
+    return Semantics(
+      selected: isActive,
+      button: true,
+      label: item.label,
+      child: Tooltip(
+        message: item.label,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _onItemTapped(index),
+            child: AnimatedContainer(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 200),
+              curve: Curves.easeInOut,
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
+              decoration: BoxDecoration(
+                color: isActive
+                    ? AppColors.primaryPurple.withValues(alpha: 0.1)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isActive ? item.activeIcon : item.inactiveIcon,
+                    color: isActive
+                        ? AppColors.primaryPurple
+                        : AppColors.textMuted,
+                    size: 24,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isActive
+                          ? AppColors.primaryPurple
+                          : AppColors.textMuted,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
               ),
             ),
-            if (isActive) ...[
-              const SizedBox(width: 8),
-              Text(
-                item.label,
-                style: const TextStyle(
-                  color: AppColors.primaryPurple,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
-                ),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );

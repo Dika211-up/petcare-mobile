@@ -1,3 +1,4 @@
+import 'package:petcare_mobile_app/shared/load_error.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -17,6 +18,8 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
   late TabController _tabController;
   List<_NotificationItem> _notifications = [];
   bool _isLoading = true;
+  bool _fetching = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -32,8 +35,12 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
   }
 
   Future<void> _fetchNotifications() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (!mounted || _fetching) return;
+    _fetching = true;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final token = await KonfigurasiApi.getToken();
       if (token == null) {
@@ -48,8 +55,12 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
           )
           .timeout(const Duration(seconds: 6));
 
+      if (response.statusCode != 200) throw StateError('Request failed');
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
           final List<dynamic> list = data['data'];
           if (mounted) {
@@ -99,10 +110,15 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
         }
       }
     } catch (e) {
-      debugPrint('Error fetching notifications: $e');
-    }
-    if (mounted) {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(
+          () =>
+              _loadError = 'Notifikasi gagal diperbarui. Periksa koneksi Anda.',
+        );
+      }
+    } finally {
+      _fetching = false;
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -207,6 +223,11 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
           child: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Perbarui notifikasi',
+            onPressed: _fetching ? null : _fetchNotifications,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
           if (_notifications.any((n) => !n.isRead))
             TextButton(
               onPressed: _markAllAsRead,
@@ -237,18 +258,35 @@ class _NotifikasiScreenState extends State<NotifikasiScreen>
           ],
         ),
       ),
-      body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.primaryPurple),
-            )
-          : TabBarView(
-              controller: _tabController,
-              children: [
-                _buildList(_allNotifs),
-                _buildList(_transactionNotifs),
-                _buildList(_promoNotifs),
-              ],
+      body: Column(
+        children: [
+          if (_loadError != null)
+            LoadError(
+              message: _loadError!,
+              onRetry: _fetching ? null : _fetchNotifications,
             ),
+          if (_isLoading && _notifications.isNotEmpty)
+            const LinearProgressIndicator(minHeight: 2),
+          Expanded(
+            child: _loadError != null && _notifications.isEmpty
+                ? const SizedBox()
+                : _isLoading && _notifications.isEmpty
+                ? const Center(
+                    child: CircularProgressIndicator(
+                      color: AppColors.primaryPurple,
+                    ),
+                  )
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildList(_allNotifs),
+                      _buildList(_transactionNotifs),
+                      _buildList(_promoNotifs),
+                    ],
+                  ),
+          ),
+        ],
+      ),
     );
   }
 

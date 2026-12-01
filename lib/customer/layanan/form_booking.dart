@@ -1,3 +1,4 @@
+import 'package:petcare_mobile_app/shared/app_motion.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
@@ -37,6 +38,12 @@ class FormBookingScreen extends StatefulWidget {
 }
 
 class _FormBookingScreenState extends State<FormBookingScreen> {
+  List<Map<String, dynamic>> _services = [];
+  Map<String, dynamic> _fees = {};
+  Map<String, dynamic>? _price;
+  bool _loadingCatalog = true;
+  bool _quoting = false;
+  String? _catalogError;
   int _currentStep = 0;
   DateTime _selectedDay = DateTime.now();
   int _selectedTimeIndex = -1;
@@ -172,7 +179,6 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                   'rating': 4.8,
                   'online': item['is_online'] ?? true,
                   'experience': '5+ tahun',
-                  'price': 'Rp 80.000',
                 };
               }).toList();
 
@@ -207,25 +213,13 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
   void initState() {
     super.initState();
     _fetchUserPets();
+    _fetchCatalog();
 
     if (widget.serviceCategory == 'konsultasi_online' ||
         widget.serviceCategory == 'konsultasi') {
       _fetchDoctors();
     } else {
       _isLoadingDoctors = false;
-    }
-
-    // Auto-select grooming sub-type based on catalog selection title
-    if (widget.serviceCategory == 'grooming') {
-      if (widget.serviceTitle == 'Grooming Biasa') {
-        _selectedGroomingType = 0;
-      } else if (widget.serviceTitle == 'Grooming Kutu') {
-        _selectedGroomingType = 1;
-      } else if (widget.serviceTitle == 'Grooming Jamur') {
-        _selectedGroomingType = 2;
-      } else if (widget.serviceTitle == 'Grooming Lengkap') {
-        _selectedGroomingType = 3;
-      }
     }
 
     // Auto-select doctor for Consultation
@@ -237,41 +231,25 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
   // ── Grooming Sub-types ──
   int _selectedGroomingType = -1;
-  static const List<Map<String, dynamic>> _groomingTypes = [
-    {
-      'name': 'Grooming Biasa',
-      'icon': Icons.shower_rounded,
-      'desc': 'Mandi, blow dry, sisir bulu',
-      'price': 'Rp 80.000',
-    },
-    {
-      'name': 'Grooming Kutu',
-      'icon': Icons.bug_report_rounded,
-      'desc': 'Anti kutu, shampo medis, sisir',
-      'price': 'Rp 120.000',
-    },
-    {
-      'name': 'Grooming Jamur',
-      'icon': Icons.healing_rounded,
-      'desc': 'Anti jamur, obat oles, perawatan kulit',
-      'price': 'Rp 150.000',
-    },
-    {
-      'name': 'Grooming Lengkap',
-      'icon': Icons.auto_awesome_rounded,
-      'desc': 'Full package: mandi, potong kuku, telinga, parfum',
-      'price': 'Rp 200.000',
-    },
-  ];
+  List<Map<String, dynamic>> get _groomingTypes => _services
+      .where((service) => service['category'] == 'grooming')
+      .map(
+        (service) => {
+          ...service,
+          'name': service['title'],
+          'icon': Icons.shower_rounded,
+        },
+      )
+      .toList();
 
   // ── Penitipan Delivery Option ──
   int _deliveryOption = -1; // 0 = Dijemput Via Gojek, 1 = Antar Sendiri
-  static const List<Map<String, dynamic>> _deliveryOptions = [
+  List<Map<String, dynamic>> get _deliveryOptions => [
     {
       'name': 'Dijemput Via Gojek',
       'icon': Icons.motorcycle_rounded,
       'desc': 'Driver Gojek menjemput hewan Anda',
-      'price': '+ Rp 20.000',
+      'price': '+ ${_formatCurrency((_fees['delivery'] as num).toDouble())}',
     },
     {
       'name': 'Antar Sendiri',
@@ -313,42 +291,145 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
     return 'Rp ${buffer.toString().split('').reversed.join('')}';
   }
 
-  double get _baseServicePrice {
-    if (_isGrooming && _selectedGroomingType >= 0) {
-      final priceStr = _groomingTypes[_selectedGroomingType]['price']!;
-      return double.parse(priceStr.replaceAll(RegExp(r'[^0-9]'), ''));
-    } else if (_isPenitipan) {
-      double ratePerDay = widget.serviceTitle.contains('Premium')
-          ? 100000.0
-          : 50000.0;
-      return ratePerDay * _boardingDays;
-    } else if (_isKonsultasi) {
-      if (_selectedDoctorIndex >= 0) {
-        final priceStr = _doctors[_selectedDoctorIndex]['price']!;
-        return double.parse(priceStr.replaceAll(RegExp(r'[^0-9]'), ''));
+  Map<String, dynamic>? get _selectedService {
+    if (_isGrooming) {
+      return _selectedGroomingType < 0
+          ? null
+          : _groomingTypes[_selectedGroomingType];
+    }
+    final category = _isKonsultasi
+        ? (_consultationType == 0 ? 'konsultasi' : 'kesehatan')
+        : widget.serviceCategory;
+    final matches = _services
+        .where((service) => service['category'] == category)
+        .toList();
+    if (matches.isEmpty) return null;
+    return matches.firstWhere(
+      (service) => service['title'] == widget.serviceTitle,
+      orElse: () => matches.first,
+    );
+  }
+
+  double _priceValue(String key) => double.parse(_price![key].toString());
+  double get _baseServicePrice => _priceValue('service_total');
+  double get _deliveryFee => _priceValue('delivery_fee');
+  double get _foodFee => _priceValue('food_fee');
+  double get _totalPrice => _priceValue('total_price');
+  double get _catalogPrice =>
+      double.tryParse(_selectedService?['price'].toString() ?? '') ?? 0;
+
+  Future<void> _fetchCatalog() async {
+    setState(() {
+      _loadingCatalog = true;
+      _catalogError = null;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('auth_token');
+      if (token == null) throw StateError('Login diperlukan');
+      final response = await http
+          .get(
+            Uri.parse('$_baseUrl/home'),
+            headers: KonfigurasiApi.authHeaders(token),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        throw StateError('Katalog tidak tersedia');
       }
-      return 80000; // default consultation
-    } else if (widget.serviceCategory == 'antar_jemput' ||
-        widget.serviceTitle == 'Antar Jemput') {
-      return 30000;
-    } else {
-      return 80000;
+      final data = jsonDecode(response.body)['data'];
+      final services = List<Map<String, dynamic>>.from(data['services']);
+      final fees = Map<String, dynamic>.from(data['booking_fees']);
+      if (services.isEmpty ||
+          fees['delivery'] is! num ||
+          fees['food_per_day'] is! num) {
+        throw StateError('Harga tidak tersedia');
+      }
+      if (!mounted) return;
+      setState(() {
+        _services = services;
+        _fees = fees;
+        _selectedGroomingType = _groomingTypes.indexWhere(
+          (service) => service['name'] == widget.serviceTitle,
+        );
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _catalogError =
+              'Harga layanan belum dapat dimuat. Silakan coba lagi.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCatalog = false);
     }
   }
 
-  double get _deliveryFee =>
-      (_simulateDriver || (_isPenitipan && _deliveryOption == 0)) ? 20000 : 0;
-  double get _foodFee =>
-      (_isPenitipan && _foodOption == 1) ? 5000.0 * _boardingDays : 0;
-  double get _adminFee => 5000;
-  double get _totalPrice =>
-      _baseServicePrice + _deliveryFee + _foodFee + _adminFee;
+  Future<bool> _fetchQuote() async {
+    if (_quoting) return false;
+    setState(() => _quoting = true);
+    try {
+      if (_selectedService == null) throw StateError('Layanan tidak tersedia');
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('auth_token');
+      if (token == null) throw StateError('Login diperlukan');
+      final response = await http
+          .post(
+            Uri.parse('$_baseUrl/bookings/quote'),
+            headers: KonfigurasiApi.authHeaders(token),
+            body: jsonEncode({
+              'service_id': _selectedService!['id'],
+              'duration_days': _isPenitipan ? _boardingDays : 1,
+              'delivery_option': _hasGojek ? '0' : '1',
+              'notes': _bookingNotes,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) throw StateError('Harga tidak tersedia');
+      final price = Map<String, dynamic>.from(
+        jsonDecode(response.body)['data'],
+      );
+      if (!mounted) return false;
+      setState(() => _price = price);
+      return true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gagal memuat rincian harga. Silakan coba lagi.'),
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _quoting = false);
+    }
+  }
 
   // ══════════════════════════════════════════════════════════════
   //  PAYMENT GATEWAY FLOW (sesuai Sequence Diagram)
   //  Step: createbooking → requestpayment → instruksipembayaran
   //        → lakukanpembayaran → verifikasipembayaran → alt[Berhasil/Gagal]
   // ══════════════════════════════════════════════════════════════
+
+  String get _bookingNotes {
+    String finalNotes = 'Dipesan melalui Aplikasi Flutter Customer';
+    if (_isPenitipan) {
+      finalNotes =
+          'Catatan Pet Care: ${_notesController.text.isNotEmpty ? _notesController.text : "-"}\n'
+          'Kebutuhan Khusus: ${_specialNeedsController.text.isNotEmpty ? _specialNeedsController.text : "-"}\n'
+          'Makanan: ${_foodOption == 0 ? "Bawa Sendiri" : "Dari Pet Care"}';
+    } else if (_isKonsultasi && _consultationType == 1) {
+      finalNotes =
+          'Dokter: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['name'] : (widget.doctorName ?? 'drh. Sarah Putri')} | '
+          'Emoji: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['emoji'] : (widget.doctorEmoji ?? '👩‍⚕️')} | '
+          'Specialist: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['specialist'] : (widget.doctorSpecialist ?? 'Spesialis Kucing')} | '
+          'Keluhan: ${_notesController.text.isNotEmpty ? _notesController.text : "-"}';
+    } else if (_notesController.text.isNotEmpty) {
+      finalNotes = _notesController.text;
+    }
+
+    return finalNotes;
+  }
 
   void _pay() async {
     if (_pets.isEmpty) {
@@ -393,52 +474,12 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
       int pId = _pets[_selectedPetIndex]['id'];
 
-      int sId = 1;
-      if (widget.serviceCategory == 'grooming') {
-        if (_selectedGroomingType >= 0) {
-          sId = _selectedGroomingType + 1;
-        } else {
-          if (widget.serviceTitle == 'Grooming Biasa') {
-            sId = 1;
-          } else if (widget.serviceTitle == 'Grooming Kutu') {
-            sId = 2;
-          } else if (widget.serviceTitle == 'Grooming Jamur') {
-            sId = 3;
-          } else if (widget.serviceTitle == 'Grooming Lengkap') {
-            sId = 4;
-          }
-        }
-      } else if (widget.serviceCategory == 'penitipan') {
-        sId = widget.serviceTitle.contains('Premium') ? 6 : 5;
-      } else if (_isKonsultasi) {
-        sId = _consultationType == 0 ? 7 : 9;
-      } else if (widget.serviceCategory == 'antar_jemput') {
-        sId = 8;
-      }
-
-      String finalNotes = 'Dipesan melalui Aplikasi Flutter Customer';
-      if (_isPenitipan) {
-        finalNotes =
-            'Catatan Pet Care: ${_notesController.text.isNotEmpty ? _notesController.text : "-"}\n'
-            'Kebutuhan Khusus: ${_specialNeedsController.text.isNotEmpty ? _specialNeedsController.text : "-"}\n'
-            'Makanan: ${_foodOption == 0 ? "Bawa Sendiri" : "Dari Pet Care"}';
-      } else if (_isKonsultasi && _consultationType == 1) {
-        finalNotes =
-            'Dokter: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['name'] : (widget.doctorName ?? 'drh. Sarah Putri')} | '
-            'Emoji: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['emoji'] : (widget.doctorEmoji ?? '👩‍⚕️')} | '
-            'Specialist: ${_selectedDoctorIndex >= 0 ? _doctors[_selectedDoctorIndex]['specialist'] : (widget.doctorSpecialist ?? 'Spesialis Kucing')} | '
-            'Keluhan: ${_notesController.text.isNotEmpty ? _notesController.text : "-"}';
-      } else if (_notesController.text.isNotEmpty) {
-        finalNotes = _notesController.text;
-      }
+      final sId = _selectedService!['id'];
 
       final response = await http
           .post(
             Uri.parse('$_baseUrl/bookings'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
+            headers: KonfigurasiApi.authHeaders(token),
             body: jsonEncode({
               'pet_id': pId,
               'service_id': sId,
@@ -449,7 +490,8 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                   : 1,
               'delivery_option': deliveryOpt,
               'payment_method': _selectedPaymentMethod,
-              'notes': finalNotes,
+              'notes': _bookingNotes,
+              'expected_total_price': _totalPrice,
               'doctor_id': _selectedDoctorIndex >= 0
                   ? _doctors[_selectedDoctorIndex]['id']
                   : (widget.doctorId ?? 2),
@@ -461,9 +503,23 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
       setState(() => _isPaying = false);
 
       final data = jsonDecode(response.body);
+      if (response.statusCode == 409 && data['price_breakdown'] != null) {
+        setState(
+          () => _price = Map<String, dynamic>.from(data['price_breakdown']),
+        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(data['message'])));
+        return;
+      }
 
       if ((response.statusCode == 201 || response.statusCode == 200) &&
           data['success'] == true) {
+        setState(
+          () => _price = Map<String, dynamic>.from(
+            data['data']['price_breakdown'],
+          ),
+        );
         if (widget.serviceCategory == 'penitipan') {
           final String userEmail = prefs.getString('user_email') ?? '';
           await prefs.setBool('is_penitipan_active_$userEmail', true);
@@ -566,6 +622,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
     showDialog(
       context: context,
+      animationStyle: AppMotion.style(context),
       barrierDismissible: false,
       builder: (ctx) => Dialog(
         backgroundColor: isDark ? const Color(0xFF24243C) : Colors.white,
@@ -787,6 +844,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
     showDialog(
       context: context,
+      animationStyle: AppMotion.style(context),
       barrierDismissible: false,
       builder: (ctx) {
         // Auto-close after verification completes
@@ -868,6 +926,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
     showDialog(
       context: context,
+      animationStyle: AppMotion.style(context),
       barrierDismissible: false,
       builder: (ctx) => Dialog(
         backgroundColor: isDark ? const Color(0xFF24243C) : Colors.white,
@@ -1324,6 +1383,25 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
     final textPrim = isDark ? Colors.white : AppColors.textPrimary;
     final textSec = isDark ? Colors.white70 : AppColors.textSecondary;
 
+    if (_loadingCatalog || _catalogError != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Booking')),
+        body: Center(
+          child: _loadingCatalog
+              ? const CircularProgressIndicator()
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_catalogError!),
+                    TextButton(
+                      onPressed: _fetchCatalog,
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: scaffoldBg,
       body: SafeArea(
@@ -1388,7 +1466,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 300),
+                  duration: AppMotion.duration(context),
                   child: _buildStepContent(),
                 ),
               ),
@@ -1452,7 +1530,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
               child: GestureDetector(
                 onTap: _isPaying ? null : _pay,
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
+                  duration: AppMotion.duration(context),
                   padding: const EdgeInsets.symmetric(vertical: 16),
                   decoration: BoxDecoration(
                     gradient: _isPaying ? null : AppColors.primaryGradient,
@@ -1518,7 +1596,9 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
       child: SizedBox(
         width: double.infinity,
         child: CustomButton(
-          onPressed: () {
+          isLoading: _quoting,
+          onPressed: () async {
+            if (_quoting) return;
             if (_currentStep == 0) {
               if (_isGrooming) {
                 if (_selectedGroomingType == -1) {
@@ -1596,7 +1676,12 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                 }
               }
             }
-            setState(() => _currentStep++);
+            final nextStep = _currentStep + 1;
+            if (nextStep ==
+                ((_isPenitipan || _isGrooming || _isKonsultasi) ? 3 : 2)) {
+              if (!await _fetchQuote()) return;
+            }
+            if (mounted) setState(() => _currentStep = nextStep);
           },
           child: const Text('Lanjutkan'),
         ),
@@ -1640,7 +1725,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
         final isCurrent = i == _currentStep;
         return Expanded(
           child: GestureDetector(
-            onTap: i < _currentStep
+            onTap: !_quoting && !_isPaying && i < _currentStep
                 ? () => setState(() => _currentStep = i)
                 : null,
             child: Column(
@@ -1796,7 +1881,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
               setState(() => _selectedDoctorIndex = i);
             },
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
+              duration: AppMotion.duration(context),
               margin: const EdgeInsets.only(bottom: 12),
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -1896,7 +1981,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                             ),
                             const SizedBox(width: 12),
                             Text(
-                              doc['price']!,
+                              _formatCurrency(_catalogPrice),
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 12,
@@ -1913,7 +1998,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
 
                   // Radio selection indicator
                   AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
+                    duration: AppMotion.duration(context),
                     width: 22,
                     height: 22,
                     decoration: BoxDecoration(
@@ -2204,7 +2289,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _selectedTimeIndex = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 12,
@@ -2264,7 +2349,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
           return GestureDetector(
             onTap: () => setState(() => _selectedGroomingType = i),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
+              duration: AppMotion.duration(context),
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -2327,7 +2412,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                     ),
                   ),
                   Text(
-                    g['price']!,
+                    _formatCurrency(double.parse(g['price'].toString())),
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 13,
@@ -2435,7 +2520,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _selectedTimeIndex = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 12,
@@ -2497,7 +2582,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _selectedGroomingType = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -2560,7 +2645,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                       ),
                     ),
                     Text(
-                      g['price']!,
+                      _formatCurrency(double.parse(g['price'].toString())),
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
@@ -2681,7 +2766,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                           ),
                         ),
                         Text(
-                          '${widget.serviceTitle.contains('Premium') ? 'Rp 100.000' : 'Rp 50.000'} / hari',
+                          '${_formatCurrency(_catalogPrice)} / hari',
                           style: TextStyle(fontSize: 12, color: textMut),
                         ),
                       ],
@@ -2827,7 +2912,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _selectedTimeIndex = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 12,
@@ -2959,7 +3044,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _selectedPetIndex = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -3017,7 +3102,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                       ),
                     ),
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
+                      duration: AppMotion.duration(context),
                       width: 24,
                       height: 24,
                       decoration: BoxDecoration(
@@ -3060,7 +3145,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             return GestureDetector(
               onTap: () => setState(() => _deliveryOption = i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: AppMotion.duration(context),
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -3193,7 +3278,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                       const SizedBox(height: 2),
                       Text(
                         _simulateDriver
-                            ? 'Driver akan menjemput hewan Anda (+ Rp 20.000)'
+                            ? 'Driver akan menjemput hewan Anda (+ ${_formatCurrency((_fees['delivery'] as num).toDouble())})'
                             : 'Aktifkan untuk pemesanan driver Gojek',
                         style: TextStyle(fontSize: 12, color: textMut),
                       ),
@@ -3592,7 +3677,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Pilihan Makanan dari Pet Care akan dikenakan biaya tambahan sebesar Rp 5.000/hari.',
+                    'Pilihan Makanan dari Pet Care dikenakan ${_formatCurrency((_fees['food_per_day'] as num).toDouble())}/hari.',
                     style: TextStyle(
                       fontSize: 12,
                       color: isDark
@@ -3673,7 +3758,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                   });
                 },
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
+                  duration: AppMotion.duration(context),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 6,
@@ -3949,8 +4034,8 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
             children: [
               _buildCostRow(
                 label: _isPenitipan
-                    ? '${widget.serviceTitle.contains('Premium') ? 'Rp 100.000' : 'Rp 50.000'} × $_boardingDays hari'
-                    : widget.serviceTitle,
+                    ? '${_formatCurrency(_priceValue('unit_price'))} x $_boardingDays hari'
+                    : _selectedService!['title'],
                 amount: _baseServicePrice,
                 textPrim: textPrim,
                 textSec: textSec,
@@ -3973,13 +4058,6 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
                   textSec: textSec,
                 ),
               ],
-              Divider(color: dividerColor, height: 20),
-              _buildCostRow(
-                label: 'Biaya Layanan & Admin',
-                amount: _adminFee,
-                textPrim: textPrim,
-                textSec: textSec,
-              ),
               Divider(color: dividerColor, height: 20),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -4207,7 +4285,7 @@ class _FormBookingScreenState extends State<FormBookingScreen> {
               ),
             ),
             AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
+              duration: AppMotion.duration(context),
               width: 22,
               height: 22,
               decoration: BoxDecoration(

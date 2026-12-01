@@ -1,5 +1,6 @@
 /// Koleksi utilitas bersama yang dipakai di seluruh aplikasi PetCare.
 /// Sentralisasi konstanta dan fungsi helper yang sebelumnya tersebar/duplikat.
+library;
 
 /// Nama-nama bulan dalam Bahasa Indonesia.
 const List<String> kBulanId = [

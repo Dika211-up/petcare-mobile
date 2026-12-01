@@ -1,3 +1,5 @@
+import 'package:petcare_mobile_app/shared/load_error.dart';
+import 'package:petcare_mobile_app/shared/app_motion.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -18,6 +20,24 @@ class KonsultasiOnlineScreen extends StatefulWidget {
 
 class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
   int _selectedTab = 0; // 0 = Online, 1 = Offline
+  bool? _tabVisible;
+  bool _fetchingOnline = false, _fetchingOffline = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_tabVisible == false && visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _fetchActiveSession();
+          _fetchOfflineBooking();
+        }
+      });
+    }
+    _tabVisible = visible;
+  }
+
   bool _isLoadingSessions = true;
   bool _hasActiveSession = false;
   List<Map<String, dynamic>> _activeSessions = [];
@@ -30,7 +50,8 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
   static String get _baseUrl => KonfigurasiApi.baseUrl;
 
   Future<void> _fetchActiveSession() async {
-    if (!mounted) return;
+    if (!mounted || _fetchingOnline) return;
+    _fetchingOnline = true;
     setState(() {
       _isLoadingSessions = true;
       _errorMessage = null;
@@ -59,6 +80,9 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
           final List<dynamic> list = data['data'];
           final activeList = list
@@ -80,8 +104,6 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
         if (mounted) {
           setState(() {
             _errorMessage = 'Gagal mengambil data dari server.';
-            _activeSessions = [];
-            _hasActiveSession = false;
           });
         }
       }
@@ -90,11 +112,10 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
       if (mounted) {
         setState(() {
           _errorMessage = 'Gagal terhubung ke server.';
-          _activeSessions = [];
-          _hasActiveSession = false;
         });
       }
     } finally {
+      _fetchingOnline = false;
       if (mounted) {
         setState(() {
           _isLoadingSessions = false;
@@ -186,7 +207,8 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
   String _formatBookingDate(String? dateStr) => formatTanggalId(dateStr ?? '');
 
   Future<void> _fetchOfflineBooking() async {
-    if (!mounted) return;
+    if (!mounted || _fetchingOffline) return;
+    _fetchingOffline = true;
     setState(() {
       _isLoadingOffline = true;
       _offlineErrorMessage = null;
@@ -214,6 +236,9 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        if (data['success'] != true || data['data'] is! List) {
+          throw const FormatException('Invalid response');
+        }
         if (data['success'] == true && data['data'] is List) {
           final List<dynamic> list = data['data'];
 
@@ -251,6 +276,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
         });
       }
     } finally {
+      _fetchingOffline = false;
       if (mounted) {
         setState(() {
           _isLoadingOffline = false;
@@ -270,10 +296,12 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
 
     final totalPrice =
         double.tryParse(booking['total_price']?.toString() ?? '0') ?? 0;
+    final breakdown = booking['price_breakdown'] as Map<String, dynamic>?;
     final servicePrice =
-        double.tryParse(service['price']?.toString() ?? '0') ?? 0;
-    final driverFee = totalPrice - servicePrice - 5000;
-    final actualDriverFee = driverFee < 0 ? 0.0 : driverFee;
+        double.tryParse(breakdown?['service_total']?.toString() ?? '') ??
+        totalPrice;
+    final actualDriverFee =
+        double.tryParse(breakdown?['delivery_fee']?.toString() ?? '') ?? 0;
 
     showModalBottomSheet(
       context: context,
@@ -393,7 +421,6 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
                       ),
                     ],
                     const SizedBox(height: 8),
-                    _buildInvoiceRow('Biaya Admin', 'Rp 5.000', isDark: isDark),
                     const Divider(height: 20, color: AppColors.divider),
                     _buildInvoiceRow(
                       'Total Pembayaran',
@@ -559,9 +586,23 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
             const SizedBox(height: 20),
 
             // ─── Content ───
+            if (_selectedTab == 0 &&
+                _errorMessage != null &&
+                _activeSessions.isNotEmpty)
+              LoadError(
+                message: _errorMessage!,
+                onRetry: _fetchingOnline ? null : _fetchActiveSession,
+              ),
+            if (_selectedTab == 1 &&
+                _offlineErrorMessage != null &&
+                _activeOfflineBookings.isNotEmpty)
+              LoadError(
+                message: _offlineErrorMessage!,
+                onRetry: _fetchingOffline ? null : _fetchOfflineBooking,
+              ),
             Expanded(
               child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
+                duration: AppMotion.duration(context),
                 child: _selectedTab == 0
                     ? _buildOnlineTab()
                     : _buildOfflineTab(),
@@ -592,7 +633,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
       child: GestureDetector(
         onTap: () => setState(() => _selectedTab = index),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: AppMotion.duration(context),
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
             color: isActive ? activeBg : Colors.transparent,
@@ -633,7 +674,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
     final textPrim = isDark ? Colors.white : AppColors.textPrimary;
     final textSec = isDark ? Colors.white70 : AppColors.textSecondary;
 
-    if (_isLoadingSessions) {
+    if (_isLoadingSessions && _activeSessions.isEmpty) {
       return const Center(
         child: CircularProgressIndicator(
           valueColor: AlwaysStoppedAnimation<Color>(AppColors.primaryPurple),
@@ -641,7 +682,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
       );
     }
 
-    if (_errorMessage != null) {
+    if (_errorMessage != null && _activeSessions.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -687,14 +728,12 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
             final session = _activeSessions[index];
             final doctor = session['doctor'];
             final doctorUser = doctor != null ? doctor['user'] : null;
-            final doctorName = doctorUser != null
-                ? doctorUser['name']
-                : 'Dokter';
-            final doctorEmoji = doctor != null ? doctor['emoji'] : '👩‍⚕️';
-            final specialist = doctor != null
-                ? doctor['specialist']
-                : 'Spesialis';
-            final statusQueue = session['status_queue'] ?? 'Aktif';
+            final String doctorName = doctorUser?['name'] ?? 'Dokter';
+            final String doctorEmoji =
+                doctor?['emoji'] ?? '\u{1F468}\u200D\u2695\uFE0F';
+            final String specialist =
+                doctor?['specialist'] ?? 'Spesialis Hewan';
+            final statusQueue = session['status_queue'] ?? 'Antrean ke-1';
 
             final booking = session['booking'];
             final String? bookingDateStr = booking != null
@@ -722,16 +761,23 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
             }
 
             final bool isQueue = statusQueue.startsWith('Antrean ke-');
+            final bool waitingDiagnosis = statusQueue == 'Menunggu Diagnosa';
             final Color statusColor = isFutureSession
                 ? AppColors.orangeAccent
                 : (isQueue ? AppColors.orangeAccent : AppColors.success);
             final String statusLabel = isFutureSession
                 ? 'Konsultasi Terjadwal'
-                : (isQueue ? 'Dalam Antrean' : 'Sesi Aktif');
+                : (isQueue
+                      ? 'Dalam Antrean'
+                      : waitingDiagnosis
+                      ? 'Menunggu Diagnosa'
+                      : 'Sesi Aktif');
             final String statusDesc = isFutureSession
                 ? 'Sesi chat akan aktif sesuai jadwal.'
                 : (isQueue
-                      ? 'Menghubungkan... Anda dalam antrean.'
+                      ? 'Menunggu dokter membuka sesi konsultasi.'
+                      : waitingDiagnosis
+                      ? 'Waktu chat selesai. Menunggu hasil medis dokter.'
                       : 'Dokter Terhubung! Silakan mulai obrolan Anda.');
 
             return AnimatedFadeIn(
@@ -1150,7 +1196,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
     final textPrim = isDark ? Colors.white : AppColors.textPrimary;
     final textSec = isDark ? Colors.white70 : AppColors.textSecondary;
 
-    if (_isLoadingOffline) {
+    if (_isLoadingOffline && _activeOfflineBookings.isEmpty) {
       return const Center(
         child: CircularProgressIndicator(
           valueColor: AlwaysStoppedAnimation<Color>(AppColors.primaryPurple),
@@ -1158,7 +1204,7 @@ class _KonsultasiOnlineScreenState extends State<KonsultasiOnlineScreen> {
       );
     }
 
-    if (_offlineErrorMessage != null) {
+    if (_offlineErrorMessage != null && _activeOfflineBookings.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
